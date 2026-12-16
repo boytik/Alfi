@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AlfieDevKey</key>
+	<string>$(ALFIE_APPSFLYER_KEY)</string>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>Alfie uses your permission to measure which ads led to installs across apps and websites.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+</dict>
+</plist>
