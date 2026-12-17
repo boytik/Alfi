@@ -2,7 +2,7 @@ import SwiftUI
 import UserNotifications
 
 enum Reminder {
-    static let id = "alfie.daily.practice"
+    nonisolated static let id = "alfie.daily.practice"
 
     static func schedule(_ date: Date) async throws -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -11,6 +11,7 @@ enum Reminder {
         content.title = "Your daily candle"
         content.body = "Take a minute to read a chart in Alfie."
         content.sound = .default
+        content.categoryIdentifier = id
         let time = Calendar.current.dateComponents([.hour,.minute], from: date)
         let trigger = UNCalendarNotificationTrigger(dateMatching: time, repeats: true)
         try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
@@ -134,7 +135,7 @@ struct Lesson: View {
                 }.disabled(page == 3 && red == nil).opacity(page == 3 && red == nil ? 0.45 : 1)
             } else { Button("Continue without changes") { page = 7 } }
         }
-        .padding(22).background(forest)
+        .padding(22).background(LinearGradient(colors: [lime.opacity(0.09), .clear], startPoint: .top, endPoint: .center).background(forest).ignoresSafeArea())
         .overlay { if page == 4 { Confetti() } }
         .animation(reduced ? nil : .spring(duration: 0.42, bounce: 0.09), value: page)
         .animation(reduced ? nil : .easeInOut(duration: 0.3), value: red)
@@ -168,18 +169,18 @@ struct Lesson: View {
                 }
             }
             if let red { Text((red ? "Correct! " : "It’s red. ") + "The close was $1 below the open. The peak doesn’t decide the color.").foregroundStyle(lime) }
-        case 4: Text("You completed the first lesson. Find your medal in You → Achievements.")
+        case 4: Text("You read your first candle. The body shows the move from open to close. The wick shows how far the price travelled.")
         case 5:
-            Text("We count time spent working on questions in Practice.")
+            Text("Choose how much time you want to spend exploring charts each day.")
             choices(["5 minutes","10 minutes","15 minutes"], Binding(get: { study.record.minutes/5-1 }, set: { study.record.minutes = ($0+1)*5 }))
         case 6:
-            Text("Choose a daily reminder to practice. You can change or cancel it anytime in You.")
+            Text("Choose a daily reminder to practice. Touch and hold a reminder to turn it off.")
             ReminderPicker { page = 7 }
         default:
             Text(Study.goals[study.record.focus]).font(.title2.bold())
             Text("\(Study.levels[study.record.level]) · \(study.record.minutes) min a day").foregroundStyle(lime)
             Text(study.recommendation)
-            Text("Open Practice for your daily question. Check unfamiliar terms in Glossary.").panel()
+            Text("Explore the lessons in Academy, then try a virtual trade. Review your results in Progress.").panel()
         }
     }
 
@@ -191,6 +192,8 @@ struct Lesson: View {
                     Spacer()
                     Image(systemName: selection.wrappedValue == i ? "checkmark.circle.fill" : "circle")
                 }.panel()
+                    .background(lime.opacity(selection.wrappedValue == i ? 0.1 : 0), in: .rect(cornerRadius: 22))
+                    .overlay(RoundedRectangle(cornerRadius: 22).stroke(lime.opacity(selection.wrappedValue == i ? 0.7 : 0), lineWidth: 1.5))
             }.accessibilityAddTraits(selection.wrappedValue == i ? .isSelected : [])
         }
     }

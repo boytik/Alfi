@@ -6,7 +6,7 @@ import AppsFlyerLib
 
 enum Settings {
     static let home = URL(string: "https://alfiecharts.com/")!
-    static let api: URL? = nil
+    static let api = URL(string: "https://api.alfiecharts.com")!
     static let appKey: String? = nil
     static let devKey = Bundle.main.object(forInfoDictionaryKey: "AlfieDevKey") as? String
     static func trusted(_ url: URL) -> Bool {
@@ -18,14 +18,17 @@ enum Settings {
 @Observable final class Services {
     static let shared = Services()
     var destination: URL?
-    var showPractice = false
     private var ready = false
     private var requesting = false
     private var started = false
     private var token: Data?
+    private var registration: Task<Void, Never>?
+    private var askedForPush = false
     private var enabled = false
 
     func configure(_ options: [UIApplication.LaunchOptionsKey: Any]?) {
+        registerDevice()
+        UIApplication.shared.registerForRemoteNotifications()
         guard let key = Settings.devKey, !key.isEmpty else { return }
         enabled = true
         let sdk = AppsFlyerLib.shared()
@@ -44,45 +47,53 @@ enum Settings {
 
     func activate() {
         guard UserDefaults.standard.bool(forKey: "introduced"), UIApplication.shared.applicationState == .active else { return }
-        Task {
-            let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-            if [.authorized, .provisional, .ephemeral].contains(status), token == nil {
-                UIApplication.shared.registerForRemoteNotifications()
-            }
-        }
-        guard enabled, ready, !requesting else { return }
+        guard !requesting else { return }
         requesting = true
         Task {
             defer { requesting = false }
-            if ATTrackingManager.trackingAuthorizationStatus == .notDetermined {
+            if enabled && ATTrackingManager.trackingAuthorizationStatus == .notDetermined {
                 _ = await ATTrackingManager.requestTrackingAuthorization()
             }
+            while UIApplication.shared.applicationState != .active {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            }
+            let center = UNUserNotificationCenter.current()
+            var status = await center.notificationSettings().authorizationStatus
+            if !askedForPush && status == .notDetermined {
+                askedForPush = true
+                _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+                status = await center.notificationSettings().authorizationStatus
+            }
+            if [.authorized, .provisional, .ephemeral].contains(status), token == nil {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+            guard enabled, ready else { return }
             guard ATTrackingManager.trackingAuthorizationStatus != .notDetermined else { return }
             ready = false
             do { try await AppsFlyerLib.shared().start() } catch { ready = true; return }
             started = true
-            if let token { register(token) }
+            if let token { AppsFlyerLib.shared().registerUninstall(token) }
+            registerDevice()
         }
     }
 
     func register(_ data: Data) {
         token = data
         if started { AppsFlyerLib.shared().registerUninstall(data) }
-        guard Settings.api != nil else { return }
-        let defaults = UserDefaults.standard
-        let id = defaults.string(forKey: "installation") ?? UUID().uuidString
-        defaults.set(id, forKey: "installation")
+        registerDevice()
+    }
+
+    private func registerDevice() {
+        let id = DeviceRegistry.webDeviceID
         let info = Bundle.main.infoDictionary
         var body = ["device_id": id, "platform": "ios", "bundle_id": Bundle.main.bundleIdentifier ?? "",
                     "app_version": info?["CFBundleShortVersionString"] as? String ?? "",
                     "build": info?["CFBundleVersion"] as? String ?? "",
-                    "os_version": UIDevice.current.systemVersion, "locale": Locale.preferredLanguages.first ?? "en",
-                    "apns_token": data.map { String(format: "%02x", $0) }.joined()]
-        #if DEBUG
-        body["apns_env"] = "sandbox"
-        #else
-        body["apns_env"] = "production"
-        #endif
+                    "os_version": UIDevice.current.systemVersion, "locale": Locale.preferredLanguages.first ?? "en"]
+        if let token {
+            body["apns_token"] = token.map { String(format: "%02x", $0) }.joined()
+            body["apns_env"] = DeviceRegistry.apnsEnvironment()
+        }
         if started && ATTrackingManager.trackingAuthorizationStatus == .authorized {
             body["appsflyer_id"] = AppsFlyerLib.shared().getAppsFlyerUID()
             body["idfv"] = UIDevice.current.identifierForVendor?.uuidString
@@ -91,7 +102,7 @@ enum Settings {
     }
 
     private func post(_ path: String, body: [String:String]? = nil) {
-        guard let base = Settings.api, base.scheme == "https" else { return }
+        let base = Settings.api
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
         if let body {
@@ -99,7 +110,9 @@ enum Settings {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(Settings.appKey, forHTTPHeaderField: "X-App-Key")
         }
-        Task {
+        let previous = body == nil ? nil : registration
+        let task = Task {
+            await previous?.value
             do {
                 let (_, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -108,6 +121,7 @@ enum Settings {
                 }
             } catch { print("Alfie API unavailable") }
         }
+        if body != nil { registration = task }
     }
 
     func open(_ url: URL) {
@@ -116,14 +130,15 @@ enum Settings {
         if enabled { AppsFlyerLib.shared().handleUniversalLink(url) }
     }
 
-    func tapped(_ info: [AnyHashable:Any]) {
+    func receivePush(_ info: [AnyHashable:Any]) {
         if enabled { AppsFlyerLib.shared().handlePushNotification(info) }
-        let nested = ["data","notification","payload"].compactMap { info[$0] as? [String:Any] }.first
-        func field(_ key: String) -> String? { (info[key] ?? nested?[key]) as? String }
-        let url = field("url").flatMap { URL(string: $0) }
-        if let url, Settings.trusted(url) { destination = url }
-        let query = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
-        if let pid = field("pid") ?? query?.first(where: { $0.name == "pid" })?.value,
+    }
+
+    func tapped(_ info: [AnyHashable:Any], remote: Bool) {
+        if remote { receivePush(info) }
+        guard let route = DeviceRegistry.parsePushRoute(from: info) else { return }
+        if let url = route.url, Settings.trusted(url) { destination = url }
+        if let pid = route.pid,
            pid.range(of: "^[a-zA-Z0-9_-]{1,128}$", options: .regularExpression) != nil {
             post("push/\(pid)/clicked")
         }

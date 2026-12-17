@@ -2,13 +2,21 @@ import SwiftUI
 import WebKit
 
 @Observable final class Browser: NSObject, WKNavigationDelegate {
-    let web = WKWebView()
+    let web: WKWebView
     var failed = false
     var loading = true
-    var back = false
     fileprivate var last = Settings.home
 
     override init() {
+        let config = WKWebViewConfiguration()
+        let script = """
+        if (location.origin === 'https://\(Settings.home.host!)') {
+            window.__native = {device_id: '\(DeviceRegistry.webDeviceID)'};
+        }
+        """
+        config.userContentController.addUserScript(WKUserScript(
+            source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        web = WKWebView(frame: .zero, configuration: config)
         super.init()
         web.navigationDelegate = self
         web.allowsBackForwardNavigationGestures = true
@@ -23,7 +31,14 @@ import WebKit
         web.load(URLRequest(url: url))
     }
 
-    func reload() { load(web.url ?? last) }
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
+            failed = true
+            decisionHandler(.cancel)
+        } else {
+            decisionHandler(.allow)
+        }
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
@@ -40,8 +55,13 @@ import WebKit
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("""
+            if (window.__native && typeof window.twSetNativeDeviceId === 'function') {
+                window.twSetNativeDeviceId(window.__native.device_id);
+            }
+            """)
         loading = false
-        back = webView.canGoBack
+        failed = false
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -57,6 +77,11 @@ import WebKit
 
 struct WebScreen: View {
     let browser: Browser
+    @State private var offlineTool: Tool?
+    private enum Tool: String, Identifiable {
+        case practice, glossary
+        var id: String { rawValue }
+    }
     var body: some View {
         WebContainer(browser: browser).overlay {
             if browser.failed {
@@ -65,11 +90,30 @@ struct WebScreen: View {
                 } description: {
                     Text("Check your connection and try again.")
                 } actions: {
-                    Button("Try again") { browser.load(browser.last) }
-                }.background(forest)
+                    VStack(spacing: 20) {
+                        Button("Try again") { browser.load(browser.last) }.buttonStyle(.bordered)
+                        Text("Available offline").font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 26) {
+                            Button("Practice") { offlineTool = .practice }
+                            Button("Glossary") { offlineTool = .glossary }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(forest)
             } else if browser.loading {
                 ProgressView("Opening Alfie…").frame(maxWidth: .infinity, maxHeight: .infinity).background(forest)
             }
+        }
+        .sheet(item: $offlineTool) { tool in
+            VStack(spacing: 0) {
+                HStack { Spacer(); Button("Done") { offlineTool = nil }.padding() }
+                switch tool {
+                case .practice: Practice()
+                case .glossary: DictionaryView()
+                }
+            }.background(forest)
+        }
+        .onChange(of: browser.failed) { _, failed in
+            if !failed { offlineTool = nil }
         }
     }
 }
